@@ -54,9 +54,12 @@ def patch_bundle(route):
     """Fetch the game bundle and expose its state object on window.__idgState."""
     resp = route.fetch()
     body = resp.text()
-    patched, n = STATE_RE.subn(lambda m: f"let {m.group(1)}=window.__idgState={{t:0,last:0,raf:0,running:!0,hero:", body)
+    patched, n = STATE_RE.subn(
+        lambda m: f"let {m.group(1)}=window.__idgState={{t:0,last:0,raf:0,running:!0,hero:", body)
     if n != 1:
         log.error("bundle patch matched %d times (game was probably redeployed); autopilot cannot see state", n)
+    else:
+        patched = "window.__idgPatched=true;\n" + patched
     route.fulfill(response=resp, body=patched, headers={**resp.headers, "cache-control": "no-store"})
 
 
@@ -117,8 +120,7 @@ def click_in_active(page: Page, text: str):
 
 def handle_intro(page: Page, args):
     btn = page.locator("#introScreen button.cta").first
-    label = btn.inner_text().strip()
-    if label.strip().lower() == "play":
+    if page.locator("#introScreen .signedin").count():
         btn.click()
     elif args.dry_run or (args.email and args.nickname):
         page.locator("#introScreen button.linkbtn", has_text="Already registered").click()
@@ -199,7 +201,9 @@ def run(args) -> int:
         while not _stop and time.time() < deadline and failures < args.max_failures:
             browser = ctx = page = None
             try:
-                launch = {"headless": not args.headed}
+                launch = {"headless": not args.headed, "args": [
+                    "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
+                    "--disable-backgrounding-occluded-windows"]}
                 exe = args.chromium or os.environ.get("CHROMIUM_PATH")
                 if exe:
                     launch["executable_path"] = exe
@@ -274,6 +278,9 @@ def run(args) -> int:
                     elif screen == "start":
                         if time.time() >= deadline or _stop:
                             break
+                        if not page.evaluate("() => !!window.__idgPatched"):
+                            shot(page, "unpatched")
+                            raise RuntimeError("bundle patch not applied; refusing to start an unpiloted round")
                         page.locator("#btnStart").click()
                         last_progress = time.time()
 

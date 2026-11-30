@@ -14,7 +14,9 @@
 
   // Tunables (can be overridden before load via window.__idgBotCfg).
   const cfg = Object.assign({
-    shootPower: true,        // go for power-ups (triple shot, faster fire)
+    shootPower: false,       // power-ups were neutral in simulation and cause stray-bullet own goals
+    overdrive: true,         // overshoot the pointer target so the eased hero lands in 1-3 frames
+    hyst: 0.15,              // stick with the current target (stops dithering between two)
     straysInBoost: true,     // during boost, allow overkill bullets that fly past the target
     suddenAt: 90,            // game time when sudden death starts (shooting green ends the round)
     powerCutoff: 82,         // stop taking power-ups so no triple-shot boost runs into sudden death
@@ -50,6 +52,17 @@
     }
     watch.prev = snap;
   }
+  const HMIN = 27.6, HMAX = 372.4;   // hero clamp: min(spriteW/2,70)*0.55 with the 278x300 sprite
+  function framesTo(x, aim) {
+    let n = 0;
+    while (Math.abs(x - aim) > 1 && n < 40) {
+      if (cfg.overdrive) x = Math.max(x - EASE * x, Math.min(x + EASE * (W - x), aim));
+      else x += (aim - x) * EASE;
+      n++;
+    }
+    return n;
+  }
+  let curTarget = null;
   let lastState = null;
   let lastMoveX = -1;
 
@@ -77,38 +90,32 @@
     }));
   }
 
-  // Which token will a bullet at (x, y) hit first, ignoring tokens already "spent"?
-  // Bullets move straight up; tokens move straight down (constant x).
-  // Engine order per frame: bullets move up first, then each token (in spawn order)
-  // checks all bullets. So a bullet at height y is first tested at y - 720*dt against
-  // a token that has already moved down by vy*dt. DT is slightly conservative.
-  const DT = 0.02;
-  const reachable = (t, y) => (t.y + t.vy * DT) - t.h / 2 - 6 <= y - BULLET_SPEED * DT;
-  const vOverlap = (a, b) => Math.abs(a.y - b.y) <= (a.h + b.h) / 2 + 12 + (a.vy + b.vy) * DT;
-
-  // Which token will a bullet at (x, y) hit first, ignoring tokens already "spent"?
-  // Bullets move straight up; tokens move straight down (constant x).
-  function firstHit(tokens, x, y, remaining) {
-    let best = null, bestBottom = -Infinity;
+  // Engine-accurate: step frames; tokens checked in array order after moving; greens get an extended band.
+  function firstHit(tokens, x, y, remaining, safeMode) {
+    const dt = 1 / 60, gm = safeMode ? (cfg.greenMargin ?? 16) : 0;
+    const cand = [];
     for (const t of tokens) {
       if (remaining.get(t) <= 0) continue;
-      // Greens get a wider margin, targets a narrower one: errors fall on the safe side.
-      const half = isGreen(t.kind) ? t.w / 2 + 2 : t.w / 2 - 1.5;
-      if (Math.abs(x - t.x) > half) continue;
-      if (!reachable(t, y)) continue;                // will slip below the bullet: can't be hit
-      const bottom = t.y + t.h / 2;
-      if (bottom > bestBottom) { bestBottom = bottom; best = t; }
+      if (Math.abs(x - t.x) > t.w / 2) continue;
+      if (t.y - t.h / 2 - 6 > y) continue;
+      cand.push(t);
     }
-    // A green at nearly the same height in the same column may be tested first
-    // (spawn order), so it blocks the shot.
-    if (best && !isGreen(best.kind)) {
-      for (const g of tokens) {
-        if (!isGreen(g.kind) || remaining.get(g) <= 0) continue;
-        if (Math.abs(x - g.x) > g.w / 2 + 2 || !reachable(g, y)) continue;
-        if (vOverlap(g, best)) return g;
+    if (!cand.length) return null;
+    let by = y;
+    for (let k = 1; by > -20 && k < 80; k++) {
+      by -= BULLET_SPEED * dt;
+      let hit = null, green = null;
+      for (const t of cand) {
+        const ty = t.y + t.vy * dt * k;
+        const g = isGreen(t.kind) ? gm : 0;
+        if (by < ty - t.h / 2 - 6 - g || by > ty + t.h / 2 + 6 + g) continue;
+        if (isGreen(t.kind)) { green = green || t; } else if (!hit) hit = t;
+        if (!safeMode) { return t; }
       }
+      if (green) return green;
+      if (hit) return hit;
     }
-    return best;
+    return null;
   }
 
   function tick() {
@@ -144,6 +151,7 @@
         return;
       }
       lastState = S;
+      if (holding && !S.firing) holding = false;   // window blur clears firing in the game
       bot.frames++;
       bot.lastT = S.t;
 
@@ -157,6 +165,8 @@
       const fireMs = boost ? BOOST_FIRE_MS : FIRE_MS;
 
       const tokens = S.tokens.filter((t) => !t.dead);
+      const late = cfg.lateAt && S.t >= cfg.lateAt;
+      const powerOk = late || (cfg.shootPower && S.t < cfg.powerCutoff);
 
       // Remaining HP after bullets already in flight are accounted for.
       const remaining = new Map(tokens.map((t) => [t, t.hp]));
@@ -173,13 +183,13 @@
       const pxPerFrame = 60; // ~frames per second
       for (const t of tokens) {
         if (!isGood(t.kind)) continue;
-        if (t.kind === 'power' && (!cfg.shootPower || S.t >= cfg.powerCutoff)) continue;
+        if (t.kind === 'power' && !powerOk) continue;
         const need = remaining.get(t);
         if (need <= 0) continue;
         if (t.y + t.h / 2 + 6 < -18) continue;           // not on screen yet (bullets die at y<-20)
-        if (!reachable(t, muzzleY)) continue;            // too low for a new bullet to meet
         const topEdge = t.y - t.h / 2 - 6;
-        const timeLeft = (muzzleY - BULLET_SPEED * DT - topEdge) / Math.max(1, t.vy) - DT;
+        if (topEdge > muzzleY) continue;                 // already below the muzzle
+        const timeLeft = (muzzleY - topEdge) / Math.max(1, t.vy);
 
         // Allowed aim interval inside the token, minus columns blocked by green tokens
         // that sit between the muzzle and this target.
@@ -188,8 +198,10 @@
         if (intervals[0][0] > intervals[0][1]) intervals = [[t.x, t.x]];
         for (const g of tokens) {
           if (g === t || !isGreen(g.kind)) continue;
-          if (g.y <= t.y && !vOverlap(g, t)) continue;    // clearly above target: shielded by target
-          if (!reachable(g, muzzleY)) continue;            // below the muzzle: not in the way
+          { const T = Math.max(0, (muzzleY - (t.y + t.h / 2 + 6)) / (BULLET_SPEED + t.vy));
+            const gB = g.y + g.vy * T + g.h / 2 + 6, tB = t.y + t.vy * T + t.h / 2 + 6;
+            if (gB + (cfg.greenMargin ?? 16) + 14 < tB) continue; }   // clearly above target at impact
+          if (g.y - g.h / 2 - 6 > muzzleY) continue;      // below muzzle: not in the way
           const lo = g.x - g.w / 2 - pad, hi = g.x + g.w / 2 + pad;
           const next = [];
           for (const [a, b] of intervals) {
@@ -199,6 +211,21 @@
           }
           intervals = next;
         }
+        if (cfg.avoidBehind && S.t >= cfg.suddenAt - 1) {
+          let alt = intervals;
+          for (const g of tokens) {
+            if (!isGreen(g.kind) || g.y - g.h / 2 - 6 > muzzleY) continue;
+            const lo = g.x - g.w / 2 - pad, hi = g.x + g.w / 2 + pad, next = [];
+            for (const [a, b] of alt) {
+              if (hi < a || lo > b) { next.push([a, b]); continue; }
+              if (lo > a) next.push([a, lo]);
+              if (hi < b) next.push([hi, b]);
+            }
+            alt = next;
+          }
+          if (alt.length) intervals = alt; else if (cfg.avoidBehind === 'strict') continue;
+        }
+        intervals = intervals.map(([a, b]) => [Math.max(a, HMIN), Math.min(b, HMAX)]).filter(([a, b]) => a <= b);
         if (!intervals.length) continue;
 
         // Closest allowed aim point to the hero.
@@ -207,7 +234,7 @@
           const x = Math.max(a, Math.min(b, hx));
           if (Math.abs(x - hx) < dist) { dist = Math.abs(x - hx); aim = x; }
         }
-        const moveTime = dist < 3 ? 0 : (Math.log(dist / 3) / -Math.log(1 - EASE)) / pxPerFrame;
+        const moveTime = cfg.overdrive ? Math.max(framesTo(hx, aim) / pxPerFrame, Math.max(0, S.fireT) / 1000) : (dist < 3 ? 0 : (Math.log(dist / 3) / -Math.log(1 - EASE)) / pxPerFrame);
         const travel = Math.max(0, muzzleY - t.y) / (BULLET_SPEED + t.vy);
         const killTime = moveTime + (need - 1) * (fireMs / 1000) + travel + 0.03;
         const slack = timeLeft - killTime;
@@ -215,34 +242,54 @@
 
         // Earliest-deadline-first; power-ups only when nothing red is urgent.
         let prio = slack;
-        if (t.kind === 'power') prio += 0.9;
-        if (t.kind === 'ransom') prio -= 0.15;
+        if (t.kind === 'power') prio += late ? -0.3 : 0.9;
+        if (t.kind === 'ransom') {
+          if (cfg.comboAware) prio += (S.combo >= 4 ? -cfg.comboAware : (slack > 0.25 ? cfg.comboAware : 0));
+          else prio -= 0.15;
+        }
+        if (cfg.endAware) {
+          const tLeak = S.t + (c - HUD - 96 + t.h / 2 - t.y) / Math.max(1, t.vy);
+          if (S.t + killTime >= 120) continue;          // cannot score before the clock runs out
+          if (tLeak > 120.02) prio += cfg.endAware;      // will never cost a life
+        }
+        if (cfg.hyst && t === curTarget) prio -= cfg.hyst;
         if (!best || prio < best.prio) best = { t, aim, prio };
       }
 
+      curTarget = best ? best.t : null;
       let targetX = best ? best.aim : W / 2;
       if (!best) {
         // Idle: drift toward the column of the lowest visible red to pre-position.
         const reds = tokens.filter((t) => isRed(t.kind));
         if (reds.length) targetX = reds.reduce((a, b) => (b.y > a.y ? b : a)).x;
       }
-      moveTo(canvas, targetX, c);
+      {
+        const want = Math.max(HMIN, Math.min(HMAX, targetX));
+        const od = cfg.overdrive ? hx + (want - hx) / EASE : want;
+        moveTo(canvas, od, c);
+      }
 
       // ---------- Fire decision ----------
-      const nextX = hx + (S.hero.tx - hx) * EASE;   // where the next shot will leave from
+      const nextX = Math.max(HMIN, Math.min(HMAX, hx + (S.hero.tx - hx) * EASE));   // where the next shot will leave from
       let safe = false;
       {
         const rem = new Map(remaining);
         let anyGood = false, anyBad = false;
         // Check both the current and next-frame muzzle position.
-        for (const [px, commit] of [[hx, false], [nextX, true]]) {
+        const needHx = !cfg.lazyHx || (!holding && S.fireT <= 0);
+        for (const [px, commit] of (needHx ? [[hx, false], [nextX, true]] : [[nextX, true]])) {
           for (const o of spread) {
-            const t = firstHit(tokens, px + o, muzzleY, rem);
+            const t = firstHit(tokens, px + o, muzzleY, rem, true);
             // Stray (nothing to absorb it): a green can spawn into its path near the top.
             // Sudden death (t >= 90s): one green hit ends the round, so never risk a stray.
-            if (!t) { if (!(boost && cfg.straysInBoost && S.t < cfg.suddenAt - 1)) anyBad = true; continue; }
+            if (!t) { if (!(boost && cfg.straysInBoost && (S.t < cfg.suddenAt - 1 || cfg.boostSD)) && !(late && (boost || cfg.lateSpray))) anyBad = true; continue; }
             if (isGreen(t.kind)) { anyBad = true; continue; }
-            if (t.kind === 'power' && S.t >= cfg.powerCutoff) { anyBad = true; continue; }
+            if (cfg.avoidBehind === 'strict' && S.t >= cfg.suddenAt - 1 && tokens.some((g) => isGreen(g.kind) && Math.abs(px + o - g.x) <= g.w / 2 + 1 && g.y - g.h / 2 - 6 <= muzzleY)) { anyBad = true; continue; }
+            if (t.kind === 'power' && !powerOk) { anyBad = true; continue; }
+            if (cfg.noWaste && commit && rem.get(t) > 1) {
+              const left = (muzzleY - 12 - (t.y - t.h / 2 - 6)) / Math.max(1, t.vy);
+              if (left < (rem.get(t) - 1) * (Math.ceil(fireMs / 16.667) * 16.667 / 1000) + 0.02) { anyBad = true; continue; }
+            }
             anyGood = true;
             if (commit) rem.set(t, rem.get(t) - 1);
           }

@@ -56,3 +56,12 @@ python -m playwright install chromium        # or point --chromium / CHROMIUM_PA
 
 ### Recovery
 A crash, a stall (game clock frozen for 20 s) or a screen stuck for 30 s makes it save a screenshot, then close and relaunch the browser. It waits longer after each failure, up to 60 s. If the game is redeployed and the bundle patch no longer matches, it logs an error and restarts rather than playing blind.
+
+### Offline simulator
+`bot/sim/sim.js` is the game engine ported from the bundle. It runs the real `autopilot.js` under a small DOM shim, so you can tune the bot without a browser or the network:
+```bash
+node bot/sim/sim.js --n=60                                         # 60 seeded rounds, prints the mean score
+node bot/sim/sim.js --n=60 --cfg='{"hyst":0}'                      # try different settings
+node bot/sim/sim.js --trace --seed=3 --from=60 --to=75             # frame-by-frame trace
+```
+Current defaults: mean about 104k over 60 rounds, with no sudden deaths. The theoretical maximum is 115,350.
