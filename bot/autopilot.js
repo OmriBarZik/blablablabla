@@ -102,9 +102,13 @@
         if (lastState && !lastState.running && !lastState.__recorded) {
           lastState.__recorded = true;
           const s = lastState;
+          if (s.ownGoals !== prevOwn || s.leaked !== prevLeaked) {
+            bot.events.push({ type: s.ownGoals !== prevOwn ? 'own' : 'leak', at: s.t, final: true, before: watch.prev });
+          }
           const n = s.blocked + s.leaked + s.ownGoals;
           bot.rounds++;
           bot.lastResult = {
+            suddenDeath: !!s.suddenDeath,
             round: bot.rounds,
             score: Math.max(0, s.score + Math.max(0, s.lives) * 250),
             rawScore: s.score, lives: s.lives, blocked: s.blocked, leaked: s.leaked,
