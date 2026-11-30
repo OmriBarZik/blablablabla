@@ -79,14 +79,34 @@
 
   // Which token will a bullet at (x, y) hit first, ignoring tokens already "spent"?
   // Bullets move straight up; tokens move straight down (constant x).
+  // Engine order per frame: bullets move up first, then each token (in spawn order)
+  // checks all bullets. So a bullet at height y is first tested at y - 720*dt against
+  // a token that has already moved down by vy*dt. DT is slightly conservative.
+  const DT = 0.02;
+  const reachable = (t, y) => (t.y + t.vy * DT) - t.h / 2 - 6 <= y - BULLET_SPEED * DT;
+  const vOverlap = (a, b) => Math.abs(a.y - b.y) <= (a.h + b.h) / 2 + 12 + (a.vy + b.vy) * DT;
+
+  // Which token will a bullet at (x, y) hit first, ignoring tokens already "spent"?
+  // Bullets move straight up; tokens move straight down (constant x).
   function firstHit(tokens, x, y, remaining) {
     let best = null, bestBottom = -Infinity;
     for (const t of tokens) {
       if (remaining.get(t) <= 0) continue;
-      if (Math.abs(x - t.x) > t.w / 2) continue;
-      if (t.y - t.h / 2 - 6 > y) continue;         // fully below the bullet: can't be hit
+      // Greens get a wider margin, targets a narrower one: errors fall on the safe side.
+      const half = isGreen(t.kind) ? t.w / 2 + 2 : t.w / 2 - 1.5;
+      if (Math.abs(x - t.x) > half) continue;
+      if (!reachable(t, y)) continue;                // will slip below the bullet: can't be hit
       const bottom = t.y + t.h / 2;
       if (bottom > bestBottom) { bestBottom = bottom; best = t; }
+    }
+    // A green at nearly the same height in the same column may be tested first
+    // (spawn order), so it blocks the shot.
+    if (best && !isGreen(best.kind)) {
+      for (const g of tokens) {
+        if (!isGreen(g.kind) || remaining.get(g) <= 0) continue;
+        if (Math.abs(x - g.x) > g.w / 2 + 2 || !reachable(g, y)) continue;
+        if (vOverlap(g, best)) return g;
+      }
     }
     return best;
   }
@@ -157,9 +177,9 @@
         const need = remaining.get(t);
         if (need <= 0) continue;
         if (t.y + t.h / 2 + 6 < -18) continue;           // not on screen yet (bullets die at y<-20)
+        if (!reachable(t, muzzleY)) continue;            // too low for a new bullet to meet
         const topEdge = t.y - t.h / 2 - 6;
-        if (topEdge > muzzleY) continue;                 // already below the muzzle
-        const timeLeft = (muzzleY - topEdge) / Math.max(1, t.vy);
+        const timeLeft = (muzzleY - BULLET_SPEED * DT - topEdge) / Math.max(1, t.vy) - DT;
 
         // Allowed aim interval inside the token, minus columns blocked by green tokens
         // that sit between the muzzle and this target.
@@ -168,8 +188,8 @@
         if (intervals[0][0] > intervals[0][1]) intervals = [[t.x, t.x]];
         for (const g of tokens) {
           if (g === t || !isGreen(g.kind)) continue;
-          if (g.y <= t.y) continue;                       // above target: shielded by target
-          if (g.y - g.h / 2 - 6 > muzzleY) continue;      // below muzzle: not in the way
+          if (g.y <= t.y && !vOverlap(g, t)) continue;    // clearly above target: shielded by target
+          if (!reachable(g, muzzleY)) continue;            // below the muzzle: not in the way
           const lo = g.x - g.w / 2 - pad, hi = g.x + g.w / 2 + pad;
           const next = [];
           for (const [a, b] of intervals) {
