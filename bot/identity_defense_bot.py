@@ -118,7 +118,7 @@ def click_in_active(page: Page, text: str):
 def handle_intro(page: Page, args):
     btn = page.locator("#introScreen button.cta").first
     label = btn.inner_text().strip()
-    if label.startswith("Play"):
+    if label.strip().lower() == "play":
         btn.click()
     elif args.dry_run or (args.email and args.nickname):
         page.locator("#introScreen button.linkbtn", has_text="Already registered").click()

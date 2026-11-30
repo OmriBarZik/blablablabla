@@ -16,6 +16,7 @@
   const cfg = Object.assign({
     shootPower: true,        // go for power-ups (triple shot, faster fire)
     straysInBoost: true,     // during boost, allow overkill bullets that fly past the target
+    suddenAt: 90,            // game time when sudden death starts (shooting green ends the round)
   }, window.__idgBotCfg || {});
 
   const bot = (window.__idgBot = {
@@ -213,7 +214,8 @@
           for (const o of spread) {
             const t = firstHit(tokens, px + o, muzzleY, rem);
             // Stray (nothing to absorb it): a green can spawn into its path near the top.
-            if (!t) { if (!(boost && cfg.straysInBoost)) anyBad = true; continue; }
+            // Sudden death (t >= 90s): one green hit ends the round, so never risk a stray.
+            if (!t) { if (!(boost && cfg.straysInBoost && S.t < cfg.suddenAt - 1)) anyBad = true; continue; }
             if (isGreen(t.kind)) { anyBad = true; continue; }
             anyGood = true;
             if (commit) rem.set(t, rem.get(t) - 1);
