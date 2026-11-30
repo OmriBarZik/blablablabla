@@ -17,6 +17,7 @@
     shootPower: true,        // go for power-ups (triple shot, faster fire)
     straysInBoost: true,     // during boost, allow overkill bullets that fly past the target
     suddenAt: 90,            // game time when sudden death starts (shooting green ends the round)
+    powerCutoff: 82,         // stop taking power-ups so no triple-shot boost runs into sudden death
   }, window.__idgBotCfg || {});
 
   const bot = (window.__idgBot = {
@@ -110,7 +111,7 @@
           bot.lastResult = {
             suddenDeath: !!s.suddenDeath,
             round: bot.rounds,
-            score: Math.max(0, s.score + Math.max(0, s.lives) * 250),
+            score: Math.max(0, s.score + (s.suddenDeath ? 0 : Math.max(0, s.lives) * 250)),
             rawScore: s.score, lives: s.lives, blocked: s.blocked, leaked: s.leaked,
             ownGoals: s.ownGoals, defended: s.defended,
             accuracy: n ? Math.round((s.blocked / n) * 100) : 0, t: s.t,
@@ -152,7 +153,7 @@
       const pxPerFrame = 60; // ~frames per second
       for (const t of tokens) {
         if (!isGood(t.kind)) continue;
-        if (t.kind === 'power' && !cfg.shootPower) continue;
+        if (t.kind === 'power' && (!cfg.shootPower || S.t >= cfg.powerCutoff)) continue;
         const need = remaining.get(t);
         if (need <= 0) continue;
         if (t.y + t.h / 2 + 6 < -18) continue;           // not on screen yet (bullets die at y<-20)
@@ -221,6 +222,7 @@
             // Sudden death (t >= 90s): one green hit ends the round, so never risk a stray.
             if (!t) { if (!(boost && cfg.straysInBoost && S.t < cfg.suddenAt - 1)) anyBad = true; continue; }
             if (isGreen(t.kind)) { anyBad = true; continue; }
+            if (t.kind === 'power' && S.t >= cfg.powerCutoff) { anyBad = true; continue; }
             anyGood = true;
             if (commit) rem.set(t, rem.get(t) - 1);
           }
